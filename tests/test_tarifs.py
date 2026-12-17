@@ -3,7 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from livre.config import ConfigLivre
-from livre.tarifs import Jetons, borne_ueur, charger_tarifs, cout_ueur
+from livre.tarifs import Jetons, Palier, Tarif, borne_ueur, charger_tarifs, cout_ueur
 
 
 CFG = ConfigLivre(10_000_000, Decimal("0.8"), Decimal("1.0"))
@@ -58,6 +58,18 @@ def test_borne_superieure_au_cout() -> None:
 def test_borne_bascule_palier_haut() -> None:
     tarif = charger_tarifs()["claude-haiku-5-5"]
     assert borne_ueur(98_001, 2_000, 0, tarif, CFG) == 110_002
+
+
+def test_borne_prend_le_prix_entree_maximal() -> None:
+    palier = Palier(
+        entree=Decimal("9"),
+        sortie=Decimal("1"),
+        ecriture_5m=Decimal("3"),
+        ecriture_1h=Decimal("2"),
+        lecture=Decimal("4"),
+    )
+    tarif = Tarif("modele", palier, None, None)
+    assert borne_ueur(1, 0, 0, tarif, CFG) == 10
 
 
 def test_alias(tmp_path: Path) -> None:

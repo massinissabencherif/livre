@@ -8,6 +8,10 @@ import pytest
 
 from livre import Client, CoupeCircuit, NonTarifable, PlafondAtteint
 from livre.coupe import couper
+from livre.erreurs import ConfigInvalide, RegistreIndisponible
+from livre.registre import Etat
+from livre.config import charger_config
+from livre.tarifs import Jetons, charger_tarifs, cout_ueur
 
 
 def configurer(dossier: Path, plafond: str = "10", seuil: str = "0.8") -> None:
@@ -124,6 +128,24 @@ def test_non_tarifable_aucune_requete(tmp_path: Path) -> None:
     assert lignes(tmp_path)[0]["statut"] == "refuse"
 
 
+def test_configuration_absente_aucune_requete(tmp_path: Path) -> None:
+    sdk, compteur = faux_client([reponse()])
+    with pytest.raises(ConfigInvalide):
+        appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    assert compteur["requêtes"] == 0
+
+
+def test_registre_corrompu_aucune_requete(tmp_path: Path) -> None:
+    configurer(tmp_path)
+    dossier_registre = tmp_path / "livre"
+    dossier_registre.mkdir()
+    (dossier_registre / "registre.sqlite3").write_text("pas sqlite", encoding="utf-8")
+    sdk, compteur = faux_client([reponse()])
+    with pytest.raises(RegistreIndisponible):
+        appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    assert compteur["requêtes"] == 0
+
+
 def test_sans_reessai(tmp_path: Path) -> None:
     configurer(tmp_path)
     sdk, compteur = faux_client([500])
@@ -133,6 +155,120 @@ def test_sans_reessai(tmp_path: Path) -> None:
     ligne = lignes(tmp_path)[0]
     assert ligne["statut"] == "incertain"
     assert ligne["cout_ueur"] == ligne["borne_ueur"]
+
+
+def test_alertes_ne_masquent_pas_la_reponse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configurer(tmp_path)
+    sdk, _ = faux_client([reponse()])
+
+    def etat_indisponible(*_args, **_kwargs):
+        raise RegistreIndisponible("alerte indisponible")
+
+    monkeypatch.setattr("livre.client.Registre.etat", etat_indisponible)
+    message = appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    assert message.id == "msg_test"
+    assert lignes(tmp_path)[0]["statut"] == "regle"
+
+
+def test_alertes_ne_masquent_pas_l_erreur_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configurer(tmp_path)
+    sdk, _ = faux_client([500])
+
+    def etat_indisponible(*_args, **_kwargs):
+        raise OSError("journal indisponible")
+
+    monkeypatch.setattr("livre.client.Registre.etat", etat_indisponible)
+    with pytest.raises(anthropic.APIStatusError) as levee:
+        appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    assert levee.value.status_code == 500
+
+
+def test_registre_ne_masque_pas_l_erreur_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configurer(tmp_path)
+    sdk, _ = faux_client([500])
+
+    def reglement_indisponible(*_args, **_kwargs):
+        raise RegistreIndisponible("règlement indisponible")
+
+    monkeypatch.setattr("livre.client.Registre.incertain", reglement_indisponible)
+    with pytest.raises(anthropic.APIStatusError) as levee:
+        appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    assert levee.value.status_code == 500
+
+
+def test_seuil_100_distinct(tmp_path: Path) -> None:
+    configurer(tmp_path, plafond="0.001", seuil="1.0")
+    sdk, _ = faux_client([reponse({"input_tokens": 11_000, "output_tokens": 0})])
+    appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    resumes = [a["resume"] for a in alertes(tmp_path)]
+    assert sum("100 %" in resume for resume in resumes) == 2
+    connexion = sqlite3.connect(tmp_path / "livre" / "registre.sqlite3")
+    try:
+        cles = {ligne[0] for ligne in connexion.execute("SELECT seuil FROM alertes")}
+    finally:
+        connexion.close()
+    assert cles == {"seuil:100", "100"}
+
+
+def test_mois_alerte_fige_une_seule_fois(tmp_path: Path) -> None:
+    configurer(tmp_path)
+    mois_vus: list[str] = []
+
+    class RegistreFactice:
+        def etat(self, *, mois: str) -> Etat:
+            mois_vus.append(mois)
+            return Etat(0, 9_000_000, 10_000_000, 0, None)
+
+        def alerte_a_emettre(self, mois: str, seuil: str) -> bool:
+            mois_vus.append(mois)
+            return False
+
+    client = Client("veille", dossier=tmp_path)
+    client._alertes_seuils(RegistreFactice(), charger_config(tmp_path))
+    assert len(mois_vus) == 2
+    assert len(set(mois_vus)) == 1
+
+
+def test_sans_cle_aucune_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configurer(tmp_path)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises((anthropic.AnthropicError, TypeError)):
+        appeler(Client("veille", dossier=tmp_path))
+    assert lignes(tmp_path) == []
+
+
+def test_alias_canonique_accepte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configurer(tmp_path)
+    chemin = tmp_path / "tarifs.yaml"
+    chemin.write_text(
+        """source: https://example.test
+verifie_le: 2026-12-17
+modeles:
+  modele-canonique:
+    alias: [modele-alias]
+    bas: {entree: 1, sortie: 2, ecriture_5m: 1.25, ecriture_1h: 2, lecture: 0.1}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("livre.client.charger_tarifs", lambda: charger_tarifs(chemin))
+    sdk, _ = faux_client([reponse(model="modele-canonique")])
+    client = Client("veille", dossier=tmp_path, client_anthropic=sdk)
+    client.messages.create(
+        model="modele-alias",
+        max_tokens=100,
+        messages=[{"role": "user", "content": "bonjour"}],
+    )
+    assert lignes(tmp_path)[0]["statut"] == "regle"
 
 
 @pytest.mark.parametrize("action,statut", [(400, "echec"), (429, "echec"), (408, "incertain"), (500, "incertain")])
@@ -207,6 +343,24 @@ def test_reponse_anormale(tmp_path: Path, corps: dict) -> None:
     appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
     assert lignes(tmp_path)[0]["statut"] == "incertain"
     assert any(a["type"] == "erreur" for a in alertes(tmp_path))
+
+
+def test_reponse_anormale_conserve_metadonnees_et_cout_max(tmp_path: Path) -> None:
+    configurer(tmp_path)
+    usage = {"input_tokens": 100_001, "output_tokens": 2}
+    sdk, _ = faux_client([reponse(usage, model="autre-modele")])
+    appeler(Client("veille", dossier=tmp_path, client_anthropic=sdk))
+    ligne = lignes(tmp_path)[0]
+    cout = cout_ueur(
+        Jetons(100_001, 2, 0, 0, 0),
+        charger_tarifs()["claude-haiku-5-5"],
+        charger_config(tmp_path),
+        False,
+    )
+    assert cout > ligne["borne_ueur"]
+    assert ligne["cout_ueur"] == max(ligne["borne_ueur"], cout)
+    assert (ligne["jetons_entree"], ligne["jetons_sortie"]) == (100_001, 2)
+    assert ligne["id_requete"] == "req_1"
 
 
 def test_cout_superieur_borne(tmp_path: Path) -> None:

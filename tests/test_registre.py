@@ -80,6 +80,17 @@ def test_orpheline_basculee(tmp_path: Path) -> None:
     assert (premiere["statut"], premiere["cout_ueur"]) == ("incertain", 500)
 
 
+def test_orpheline_basculee_par_etat(tmp_path: Path) -> None:
+    horloge = Horloge(datetime(2026, 12, 17, 12, tzinfo=timezone.utc))
+    registre = Registre(tmp_path, maintenant=horloge)
+    registre.reserver("veille", "modele", 500, 10_000)
+    horloge.instant += timedelta(minutes=61)
+    courant = registre.etat()
+    premiere = lignes(tmp_path)[0]
+    assert (premiere["statut"], premiere["cout_ueur"]) == ("incertain", 500)
+    assert courant.reservations == 0
+
+
 def test_mois_utc_fige(tmp_path: Path) -> None:
     horloge = Horloge(datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc))
     registre = Registre(tmp_path, maintenant=horloge)
@@ -130,3 +141,37 @@ def test_registre_existant_reouvert(tmp_path: Path) -> None:
     autre = Registre(tmp_path)
     assert autre.etat().reservations == 1
     assert lignes(tmp_path)[0]["id"] == identifiant
+
+
+def test_connexions_fermees_et_wal_initialise_une_fois(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connexion_originale = sqlite3.connect
+    connexions = []
+
+    class ConnexionSuivie(sqlite3.Connection):
+        fermee: bool
+        initialisations_wal: int
+
+        def execute(self, sql, parameters=()):
+            if sql.strip().upper() == "PRAGMA JOURNAL_MODE=WAL":
+                self.initialisations_wal += 1
+            return super().execute(sql, parameters)
+
+        def close(self) -> None:
+            self.fermee = True
+            super().close()
+
+    def connecter(*args, **kwargs):
+        connexion = connexion_originale(*args, factory=ConnexionSuivie, **kwargs)
+        connexion.fermee = False
+        connexion.initialisations_wal = 0
+        connexions.append(connexion)
+        return connexion
+
+    monkeypatch.setattr("livre.registre.sqlite3.connect", connecter)
+    registre = Registre(tmp_path)
+    registre.depense_mois(datetime.now(timezone.utc).strftime("%Y-%m"))
+    registre.etat()
+    assert all(connexion.fermee for connexion in connexions)
+    assert sum(connexion.initialisations_wal for connexion in connexions) == 1

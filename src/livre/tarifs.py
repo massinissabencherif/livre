@@ -111,8 +111,14 @@ def borne_ueur(
 ) -> int:
     longueur = octets + marge
     palier = _choisir_palier(tarif, longueur)
+    prix_entree = max(
+        palier.entree,
+        palier.ecriture_5m,
+        palier.ecriture_1h,
+        palier.lecture,
+    )
     cout = (
-        Decimal(longueur) * palier.ecriture_1h
+        Decimal(longueur) * prix_entree
         + Decimal(max_tokens) * palier.sortie
     )
     return _arrondir_ueur(cout * Decimal("1.1") * cfg.taux_usd_eur)

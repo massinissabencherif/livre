@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -72,7 +72,8 @@ class Registre:
         self.chemin = self.dossier / "livre" / "registre.sqlite3"
         try:
             self.chemin.parent.mkdir(parents=True, exist_ok=True)
-            with self._connexion() as connexion:
+            with closing(self._connexion()) as connexion:
+                connexion.execute("PRAGMA journal_mode=WAL")
                 connexion.executescript(SCHEMA)
         except sqlite3.Error as exc:
             raise RegistreIndisponible("Registre SQLite indisponible") from exc
@@ -85,10 +86,13 @@ class Registre:
             isolation_level=None,
             timeout=5.0,
         )
-        connexion.row_factory = sqlite3.Row
-        connexion.execute("PRAGMA busy_timeout=5000")
-        connexion.execute("PRAGMA journal_mode=WAL")
-        return connexion
+        try:
+            connexion.row_factory = sqlite3.Row
+            connexion.execute("PRAGMA busy_timeout=5000")
+            return connexion
+        except Exception:
+            connexion.close()
+            raise
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -213,8 +217,30 @@ class Registre:
     def echouer(self, id: int, motif: str) -> None:
         self._terminer(id, "echec", motif, 0)
 
-    def incertain(self, id: int, motif: str, cout_ueur: int) -> None:
-        self._terminer(id, "incertain", motif, cout_ueur)
+    def incertain(
+        self,
+        id: int,
+        motif: str,
+        cout_ueur: int,
+        *,
+        jetons: Jetons | None = None,
+        id_requete: str | None = None,
+    ) -> None:
+        if jetons is None:
+            self._terminer(id, "incertain", motif, cout_ueur)
+            return
+        with self._transaction() as connexion:
+            connexion.execute(
+                """UPDATE appels SET statut = 'incertain', regle_le = ?, cout_ueur = ?,
+                    jetons_entree = ?, jetons_sortie = ?, jetons_cache_ecriture_5m = ?,
+                    jetons_cache_ecriture_1h = ?, jetons_cache_lecture = ?, motif = ?,
+                    id_requete = ? WHERE id = ?""",
+                (
+                    self._instant().isoformat(), cout_ueur, jetons.entree, jetons.sortie,
+                    jetons.ecriture_5m, jetons.ecriture_1h, jetons.lecture, motif,
+                    id_requete, id,
+                ),
+            )
 
     def _terminer(self, id: int, statut: str, motif: str, cout_ueur: int) -> None:
         with self._transaction() as connexion:
@@ -230,12 +256,12 @@ class Registre:
 
     def depense_mois(self, mois: str) -> int:
         try:
-            with self._connexion() as connexion:
+            with closing(self._connexion()) as connexion:
                 return self._depense(connexion, mois)
         except sqlite3.Error as exc:
             raise RegistreIndisponible("Registre SQLite indisponible") from exc
 
-    def etat(self) -> Etat:
+    def etat(self, mois: str | None = None) -> Etat:
         instant = self._instant()
         try:
             plafond_ueur = charger_config(self.dossier).plafond_ueur
@@ -243,9 +269,9 @@ class Registre:
             plafond_ueur = None
         with self._transaction() as connexion:
             self._basculer_orphelines(connexion, instant)
-            mois = instant.strftime("%Y-%m")
+            mois_courant = mois or instant.strftime("%Y-%m")
             jour = instant.astimezone(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
-            mois_ueur = self._depense(connexion, mois)
+            mois_ueur = self._depense(connexion, mois_courant)
             ligne_jour = connexion.execute(
                 """SELECT COALESCE(SUM(
                     CASE WHEN statut = 'reserve' THEN borne_ueur ELSE cout_ueur END

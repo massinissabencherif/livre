@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
 
 from .erreurs import ConfigInvalide
@@ -49,7 +49,7 @@ def charger_config(dossier: Path) -> ConfigLivre:
         taux = _decimal(section["taux_usd_eur"], "taux_usd_eur")
         if plafond <= 0 or not (Decimal("0") < seuil <= Decimal("1")) or taux <= 0:
             raise ConfigInvalide("Configuration [livre] hors limites")
-        plafond_ueur = int((plafond * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+        plafond_ueur = int((plafond * 1_000_000).to_integral_value(rounding=ROUND_FLOOR))
     except ConfigInvalide:
         raise
     except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:

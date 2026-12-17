@@ -120,6 +120,8 @@ def preparer(params: dict, tarifs: dict[str, Tarif]) -> Requete:
         "tools": outils,
         "tool_choice": normalises.get("tool_choice"),
     }
+    if "output_config" in normalises:
+        a_mesurer["output_config"] = normalises["output_config"]
     serie = json.dumps(a_mesurer, ensure_ascii=False, sort_keys=True)
     return Requete(
         modele=modele,

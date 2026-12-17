@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from livre import etat as lire_etat
 from livre.__main__ import main
 from livre.registre import Registre
 from livre.tarifs import Jetons
@@ -22,6 +23,23 @@ def test_etat_sans_registre(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     sortie = capsys.readouterr().out
     assert "0,00 €" in sortie
     assert "10,00 €" in sortie
+    assert not (tmp_path / "livre" / "registre.sqlite3").exists()
+
+
+def test_api_etat_sans_registre_ne_cree_pas_le_fichier(tmp_path: Path) -> None:
+    configurer(tmp_path)
+    courant = lire_etat(tmp_path)
+    assert (courant.jour_ueur, courant.mois_ueur, courant.reservations) == (0, 0, 0)
+    assert not (tmp_path / "livre" / "registre.sqlite3").exists()
+
+
+def test_journal_sans_registre_ne_cree_pas_le_fichier(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configurer(tmp_path)
+    assert main(["journal", "--dossier", str(tmp_path)]) == 0
+    assert capsys.readouterr().out == ""
+    assert not (tmp_path / "livre" / "registre.sqlite3").exists()
 
 
 def test_etat_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

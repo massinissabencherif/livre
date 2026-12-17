@@ -15,7 +15,7 @@ def ecrire_alerte(dossier: Path, type: str, resume: str, projet: str | None) -> 
     maintenant = datetime.now(ZoneInfo("Europe/Paris"))
     ligne = {
         "v": 1,
-        "ts": maintenant.isoformat(),
+        "ts": maintenant.isoformat(timespec="seconds"),
         "agent": "livre",
         "session": None,
         "projet": projet,

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 
 from livre.alertes import ecrire_alerte
@@ -22,6 +23,7 @@ def test_ligne_conforme(tmp_path: Path) -> None:
     assert ligne["resume"] == "Livre : test"
     assert ligne["detail"] is None
     assert "+" in ligne["ts"]
+    assert datetime.fromisoformat(ligne["ts"]).microsecond == 0
 
 
 def test_journal_inaccessible(tmp_path: Path) -> None:

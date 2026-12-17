@@ -12,7 +12,8 @@ import anthropic
 from .alertes import ecrire_alerte
 from .config import ConfigLivre, charger_config, dossier_labo
 from .controle import Requete, preparer
-from .erreurs import NonTarifable
+from .coupe import lire_coupe
+from .erreurs import NonTarifable, RegistreIndisponible
 from .registre import Etat, Registre
 from .tarifs import Jetons, borne_ueur, charger_tarifs, cout_ueur
 
@@ -99,31 +100,40 @@ class Client:
         return self._client_anthropic
 
     def _alerte_critique(self, resume: str) -> None:
-        ecrire_alerte(self.dossier, "erreur", resume, self.projet)
+        try:
+            ecrire_alerte(self.dossier, "erreur", resume, self.projet)
+        except OSError:
+            pass
 
     def _alertes_seuils(self, registre: Registre, cfg: ConfigLivre) -> None:
-        etat_courant = registre.etat()
-        plafond = cfg.plafond_ueur
-        mois = datetime.now(timezone.utc).strftime("%Y-%m")
-        seuil_pct = int((cfg.seuil_alerte * 100).to_integral_value())
-        if Decimal(etat_courant.mois_ueur) >= Decimal(plafond) * cfg.seuil_alerte:
-            cle = str(seuil_pct)
-            if registre.alerte_a_emettre(mois, cle):
+        try:
+            mois = datetime.now(timezone.utc).strftime("%Y-%m")
+            etat_courant = registre.etat(mois=mois)
+            plafond = cfg.plafond_ueur
+            seuil_pct = int((cfg.seuil_alerte * 100).to_integral_value())
+            if Decimal(etat_courant.mois_ueur) >= Decimal(plafond) * cfg.seuil_alerte:
+                cle = f"seuil:{seuil_pct}"
+                if registre.alerte_a_emettre(mois, cle):
+                    ecrire_alerte(
+                        self.dossier,
+                        "message",
+                        f"Livre : {seuil_pct} % du plafond mensuel atteint "
+                        f"({_euros(etat_courant.mois_ueur)} € sur {_euros(plafond)} €)",
+                        self.projet,
+                    )
+            if (
+                etat_courant.mois_ueur >= plafond
+                and registre.alerte_a_emettre(mois, "100")
+            ):
                 ecrire_alerte(
                     self.dossier,
-                    "message",
-                    f"Livre : {seuil_pct} % du plafond mensuel atteint "
+                    "erreur",
+                    f"Livre : 100 % du plafond mensuel atteint "
                     f"({_euros(etat_courant.mois_ueur)} € sur {_euros(plafond)} €)",
                     self.projet,
                 )
-        if etat_courant.mois_ueur >= plafond and registre.alerte_a_emettre(mois, "100"):
-            ecrire_alerte(
-                self.dossier,
-                "erreur",
-                f"Livre : 100 % du plafond mensuel atteint "
-                f"({_euros(etat_courant.mois_ueur)} € sur {_euros(plafond)} €)",
-                self.projet,
-            )
+        except (RegistreIndisponible, OSError):
+            pass
 
     def _create(self, params: dict[str, Any]) -> anthropic.types.Message:
         cfg = charger_config(self.dossier)
@@ -142,29 +152,36 @@ class Client:
         borne = borne_ueur(
             requete.octets, requete.marge, requete.max_tokens, requete.tarif, cfg
         )
+        sdk = self._sdk().with_options(max_retries=0)
+        sdk._validate_headers(sdk.default_headers, frozenset())
         identifiant = registre.reserver(
             self.projet, requete.modele, borne, cfg.plafond_ueur
         )
         try:
-            response = (
-                self._sdk()
-                .with_options(max_retries=0)
-                .messages.create(**params)
-            )
+            response = sdk.messages.create(**params)
         except anthropic.APIStatusError as exc:
-            if 400 <= exc.status_code < 500 and exc.status_code != 408:
-                registre.echouer(identifiant, f"Erreur HTTP {exc.status_code}")
-            else:
-                registre.incertain(identifiant, f"Erreur HTTP {exc.status_code}", borne)
-                self._alertes_seuils(registre, cfg)
+            try:
+                if 400 <= exc.status_code < 500 and exc.status_code != 408:
+                    registre.echouer(identifiant, f"Erreur HTTP {exc.status_code}")
+                else:
+                    registre.incertain(identifiant, f"Erreur HTTP {exc.status_code}", borne)
+                    self._alertes_seuils(registre, cfg)
+            except Exception:
+                pass
             raise
         except anthropic.APIConnectionError:
-            registre.incertain(identifiant, "Erreur de connexion ou délai dépassé", borne)
-            self._alertes_seuils(registre, cfg)
+            try:
+                registre.incertain(identifiant, "Erreur de connexion ou délai dépassé", borne)
+                self._alertes_seuils(registre, cfg)
+            except Exception:
+                pass
             raise
         except Exception:
-            registre.incertain(identifiant, "Issue de l’appel indéterminée", borne)
-            self._alertes_seuils(registre, cfg)
+            try:
+                registre.incertain(identifiant, "Issue de l’appel indéterminée", borne)
+                self._alertes_seuils(registre, cfg)
+            except Exception:
+                pass
             raise
 
         usage = getattr(response, "usage", None)
@@ -180,8 +197,9 @@ class Client:
         tier = getattr(usage, "service_tier", None)
         geo = getattr(usage, "inference_geo", None)
         speed = getattr(usage, "speed", None)
+        id_requete = getattr(response, "_request_id", None)
         anormale = (
-            getattr(response, "model", None) != requete.modele
+            getattr(response, "model", None) not in (requete.modele, requete.tarif.modele)
             or _objet_non_nul(getattr(usage, "server_tool_use", None))
             or getattr(usage, "iterations", None) is not None
             or tier not in (None, "standard")
@@ -193,10 +211,11 @@ class Client:
                 identifiant,
                 "Réponse Anthropic anormale ou non tarifable avec certitude",
                 max(borne, cout),
+                jetons=jetons,
+                id_requete=id_requete,
             )
             self._alerte_critique("Livre : réponse Anthropic anormale, coût compté au pire")
         else:
-            id_requete = getattr(response, "_request_id", None)
             registre.regler(identifiant, cout, jetons, id_requete)
             if cout > borne:
                 self._alerte_critique(
@@ -208,5 +227,11 @@ class Client:
 
 def etat(dossier: Path | None = None) -> Etat:
     racine = dossier_labo(dossier)
-    charger_config(racine)
+    cfg = charger_config(racine)
+    if not (racine / "livre" / "registre.sqlite3").exists():
+        try:
+            coupe = lire_coupe(racine)
+        except OSError as exc:
+            raise RegistreIndisponible("Coupe-circuit illisible") from exc
+        return Etat(0, 0, cfg.plafond_ueur, 0, coupe)
     return Registre(racine).etat()

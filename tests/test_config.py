@@ -22,6 +22,14 @@ def test_config_valide(tmp_path: Path) -> None:
     )
 
 
+def test_plafond_arrondi_vers_le_bas(tmp_path: Path) -> None:
+    ecrire_config(
+        tmp_path,
+        "[livre]\nplafond_mensuel_eur = 0.0000019\nseuil_alerte = 0.8\ntaux_usd_eur = 1.0\n",
+    )
+    assert charger_config(tmp_path).plafond_ueur == 1
+
+
 @pytest.mark.parametrize(
     "contenu",
     [

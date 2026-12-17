@@ -4,8 +4,10 @@ import anthropic
 import pytest
 
 from livre.controle import preparer
+from livre.config import ConfigLivre
 from livre.erreurs import NonTarifable
-from livre.tarifs import charger_tarifs
+from livre.tarifs import borne_ueur, charger_tarifs
+from decimal import Decimal
 
 
 TARIFS = charger_tarifs()
@@ -88,6 +90,18 @@ def test_requete_valide() -> None:
     )
     assert requete.octets == len(attendu.encode("utf-8"))
     assert requete.marge == 2000
+
+
+def test_output_config_compte_dans_borne() -> None:
+    schema = {"type": "string", "description": "x" * 150_000}
+    requete = preparer(
+        params_valides(output_config={"format": {"type": "json_schema", "schema": schema}}),
+        TARIFS,
+    )
+    assert requete.octets >= 150_000
+    tarif = TARIFS["claude-haiku-5-5"]
+    cfg = ConfigLivre(10_000_000, Decimal("0.8"), Decimal("1.0"))
+    assert borne_ueur(requete.octets, requete.marge, 0, tarif, cfg) >= 100_000
 
 
 def test_objets_du_sdk_acceptes() -> None:

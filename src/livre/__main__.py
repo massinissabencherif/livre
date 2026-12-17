@@ -6,6 +6,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -15,7 +16,6 @@ from .client import etat as lire_etat
 from .config import charger_config, dossier_labo
 from .coupe import couper, retablir
 from .erreurs import ErreurLivre, RegistreIndisponible
-from .registre import Registre
 
 
 def _decimal(ueur: int | None) -> str | None:
@@ -98,15 +98,16 @@ def _commande_etat(dossier: Path, en_json: bool) -> int:
 
 def _commande_journal(dossier: Path, jour: str | None) -> int:
     charger_config(dossier)
-    registre = Registre(dossier)
+    chemin = dossier / "livre" / "registre.sqlite3"
+    if not chemin.exists():
+        return 0
     jour = jour or datetime.now(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
     try:
-        connexion = sqlite3.connect(registre.chemin, timeout=5.0)
-        connexion.row_factory = sqlite3.Row
-        lignes = connexion.execute(
-            "SELECT * FROM appels WHERE jour_paris = ? ORDER BY id", (jour,)
-        ).fetchall()
-        connexion.close()
+        with closing(sqlite3.connect(chemin, timeout=5.0)) as connexion:
+            connexion.row_factory = sqlite3.Row
+            lignes = connexion.execute(
+                "SELECT * FROM appels WHERE jour_paris = ? ORDER BY id", (jour,)
+            ).fetchall()
     except sqlite3.Error as exc:
         raise RegistreIndisponible("Registre SQLite indisponible") from exc
     for ligne in lignes:
