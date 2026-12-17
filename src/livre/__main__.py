@@ -87,7 +87,8 @@ def _commande_etat(dossier: Path, en_json: bool) -> int:
         }, ensure_ascii=False))
         return 0
     print(f"Jour : {_francais(courant.jour_ueur)}")
-    print(f"Mois : {_francais(courant.mois_ueur)} / {_francais(plafond)} ({pourcentage:.2f} %)")
+    taux = f"{pourcentage:.2f}".replace(".", ",")
+    print(f"Mois : {_francais(courant.mois_ueur)} / {_francais(plafond)} ({taux} %)")
     print(f"Réservations en cours : {courant.reservations}")
     if courant.coupe:
         print(f"Coupe-circuit : actif depuis {courant.coupe.depuis} — {courant.coupe.raison}")

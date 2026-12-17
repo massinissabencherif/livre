@@ -23,6 +23,7 @@ def test_etat_sans_registre(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     sortie = capsys.readouterr().out
     assert "0,00 €" in sortie
     assert "10,00 €" in sortie
+    assert "(0,00 %)" in sortie
     assert not (tmp_path / "livre" / "registre.sqlite3").exists()
 
 
