@@ -1,0 +1,34 @@
+source: https://platform.claude.com/docs/en/about-claude/pricing
+verifie_le: 2026-12-17
+modeles:
+  claude-haiku-5-5:
+    alias: []
+    seuil_long_contexte: 100000
+    bas:
+      entree: 0.10
+      sortie: 0.50
+      ecriture_5m: 0.125
+      ecriture_1h: 0.20
+      lecture: 0.01
+    haut:
+      entree: 0.50
+      sortie: 2.50
+      ecriture_5m: 0.625
+      ecriture_1h: 1.00
+      lecture: 0.05
+  claude-sonnet-5-5:
+    alias: []
+    bas:
+      entree: 2.00
+      sortie: 10.00
+      ecriture_5m: 2.50
+      ecriture_1h: 4.00
+      lecture: 0.10
+  claude-opus-5-5:
+    alias: []
+    bas:
+      entree: 4.00
+      sortie: 20.00
+      ecriture_5m: 5.00
+      ecriture_1h: 8.00
+      lecture: 0.20
